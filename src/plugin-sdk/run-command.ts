@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "../infra/errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
 export type PluginCommandRunResult = {
@@ -11,6 +12,7 @@ export type PluginCommandRunOptions = {
   timeoutMs: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 };
 
 export async function runPluginCommandWithTimeout(
@@ -26,6 +28,7 @@ export async function runPluginCommandWithTimeout(
       timeoutMs: options.timeoutMs,
       cwd: options.cwd,
       env: options.env,
+      signal: options.signal,
     });
     const timedOut = result.termination === "timeout" || result.termination === "no-output-timeout";
     return {
@@ -39,7 +42,7 @@ export async function runPluginCommandWithTimeout(
     return {
       code: 1,
       stdout: "",
-      stderr: error instanceof Error ? error.message : String(error),
+      stderr: formatErrorMessage(error),
     };
   }
 }

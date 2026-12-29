@@ -1,23 +1,97 @@
+import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
+import {
+  normalizeStringEntries,
+  uniqueStrings,
+} from "../../packages/normalization-core/src/string-normalization.js";
+import type { ChannelResolveResult } from "../channels/plugins/types.adapters.js";
+export { isAllowedParsedChatSender } from "../channels/plugins/chat-target-prefixes.js";
+
+export type {
+  AllowlistMatch,
+  AllowlistMatchSource,
+  CompiledAllowlist,
+} from "../channels/allowlist-match.js";
+export type { AllowlistUserResolutionLike } from "../channels/allowlists/resolve-utils.js";
+export {
+  compileAllowlist,
+  formatAllowlistMatchMeta,
+  resolveAllowlistCandidates,
+  resolveAllowlistMatchByCandidates,
+  resolveAllowlistMatchSimple,
+  resolveCompiledAllowlistMatch,
+} from "../channels/allowlist-match.js";
+export {
+  firstDefined,
+  isSenderIdAllowed,
+  mergeDmAllowFromSources,
+  resolveGroupAllowFromSources,
+} from "../channels/allow-from.js";
+export {
+  addAllowlistUserEntriesFromConfigEntry,
+  buildAllowlistResolutionSummary,
+  canonicalizeAllowlistWithResolvedIds,
+  mergeAllowlist,
+  patchAllowlistUsersInConfigEntries,
+  summarizeMapping,
+} from "../channels/allowlists/resolve-utils.js";
+
 export function formatAllowFromLowercase(params: {
   allowFrom: Array<string | number>;
   stripPrefixRe?: RegExp;
 }): string[] {
-  return params.allowFrom
-    .map((entry) => String(entry).trim())
-    .filter(Boolean)
+  return normalizeStringEntries(params.allowFrom)
     .map((entry) => (params.stripPrefixRe ? entry.replace(params.stripPrefixRe, "") : entry))
-    .map((entry) => entry.toLowerCase());
+    .map((entry) => normalizeOptionalLowercaseString(entry))
+    .filter((entry): entry is string => Boolean(entry));
 }
 
 export function formatNormalizedAllowFromEntries(params: {
   allowFrom: Array<string | number>;
   normalizeEntry: (entry: string) => string | undefined | null;
 }): string[] {
-  return params.allowFrom
-    .map((entry) => String(entry).trim())
-    .filter(Boolean)
+  return normalizeStringEntries(params.allowFrom)
     .map((entry) => params.normalizeEntry(entry))
     .filter((entry): entry is string => Boolean(entry));
+}
+
+type ParsedAllowFromEntry = { value: string } | { error: string };
+
+export function parseAllowFromEntries(
+  raw: string,
+  parseEntry: (entry: string) => ParsedAllowFromEntry,
+): { entries: string[]; error?: string } {
+  const entries: string[] = [];
+  for (const entry of normalizeStringEntries(raw.split(/[\n,;]+/g))) {
+    if (entry === "*") {
+      entries.push(entry);
+      continue;
+    }
+    const parsed = parseEntry(entry);
+    if ("error" in parsed) {
+      return { entries: [], error: parsed.error };
+    }
+    entries.push(parsed.value);
+  }
+  return { entries: uniqueStrings(normalizeStringEntries(entries)) };
+}
+
+export async function resolveBasicAllowFromEntries(params: {
+  token?: string | null;
+  entries: string[];
+  resolveEntries: (params: {
+    token: string;
+    entries: string[];
+  }) => Promise<Array<{ input: string; resolved: boolean; id?: string | null }>>;
+}): Promise<Array<{ input: string; resolved: boolean; id: string | null }>> {
+  const token = params.token?.trim();
+  if (!token) {
+    return params.entries.map((input) => ({ input, resolved: false, id: null }));
+  }
+  return (await params.resolveEntries({ token, entries: params.entries })).map((entry) => ({
+    input: entry.input,
+    resolved: entry.resolved,
+    id: entry.id ?? null,
+  }));
 }
 
 export function isNormalizedSenderAllowed(params: {
@@ -35,60 +109,19 @@ export function isNormalizedSenderAllowed(params: {
   if (normalizedAllow.includes("*")) {
     return true;
   }
-  const sender = String(params.senderId).trim().toLowerCase();
-  return normalizedAllow.includes(sender);
+  const sender = normalizeOptionalLowercaseString(String(params.senderId));
+  return sender ? normalizedAllow.includes(sender) : false;
 }
 
-type ParsedChatAllowTarget =
-  | { kind: "chat_id"; chatId: number }
-  | { kind: "chat_guid"; chatGuid: string }
-  | { kind: "chat_identifier"; chatIdentifier: string }
-  | { kind: "handle"; handle: string };
+export type BasicAllowlistResolutionEntry = ChannelResolveResult;
 
-export function isAllowedParsedChatSender<TParsed extends ParsedChatAllowTarget>(params: {
-  allowFrom: Array<string | number>;
-  sender: string;
-  chatId?: number | null;
-  chatGuid?: string | null;
-  chatIdentifier?: string | null;
-  normalizeSender: (sender: string) => string;
-  parseAllowTarget: (entry: string) => TParsed;
-}): boolean {
-  const allowFrom = params.allowFrom.map((entry) => String(entry).trim());
-  if (allowFrom.length === 0) {
-    return false;
+export async function mapAllowlistResolutionInputs<T>(params: {
+  inputs: string[];
+  mapInput: (input: string) => Promise<T> | T;
+}): Promise<T[]> {
+  const results: T[] = [];
+  for (const input of params.inputs) {
+    results.push(await params.mapInput(input));
   }
-  if (allowFrom.includes("*")) {
-    return true;
-  }
-
-  const senderNormalized = params.normalizeSender(params.sender);
-  const chatId = params.chatId ?? undefined;
-  const chatGuid = params.chatGuid?.trim();
-  const chatIdentifier = params.chatIdentifier?.trim();
-
-  for (const entry of allowFrom) {
-    if (!entry) {
-      continue;
-    }
-    const parsed = params.parseAllowTarget(entry);
-    if (parsed.kind === "chat_id" && chatId !== undefined) {
-      if (parsed.chatId === chatId) {
-        return true;
-      }
-    } else if (parsed.kind === "chat_guid" && chatGuid) {
-      if (parsed.chatGuid === chatGuid) {
-        return true;
-      }
-    } else if (parsed.kind === "chat_identifier" && chatIdentifier) {
-      if (parsed.chatIdentifier === chatIdentifier) {
-        return true;
-      }
-    } else if (parsed.kind === "handle" && senderNormalized) {
-      if (parsed.handle === senderNormalized) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return results;
 }

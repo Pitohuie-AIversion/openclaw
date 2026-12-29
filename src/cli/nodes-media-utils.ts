@@ -1,35 +1,37 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 
-export function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+function normalizeMediaExtension(value: string): string | undefined {
+  const raw = (value.startsWith(".") ? value.slice(1) : value).toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,15}$/u.test(raw)) {
+    return undefined;
+  }
+  return raw === "jpeg" ? ".jpg" : `.${raw}`;
 }
 
-export function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+export function mediaPathMatchesFormat(filePath: string, format: string): boolean {
+  const current = extnameFromAnyPath(filePath);
+  if (!current) {
+    return true;
+  }
+  const desired = normalizeMediaExtension(format);
+  return !desired || normalizeMediaExtension(current) === desired;
 }
 
-export function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-export function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-export function resolveTempPathParts(opts: { ext: string; tmpDir?: string; id?: string }): {
-  ext: string;
-  tmpDir: string;
-  id: string;
-} {
+export function resolveTempPathParts(opts: { ext: string; tmpDir?: string; id?: string }) {
   const tmpDir = opts.tmpDir ?? resolvePreferredOpenClawTmpDir();
+  const rawExt = opts.ext.startsWith(".") ? opts.ext : `.${opts.ext}`;
+  if (!/^\.[A-Za-z0-9][A-Za-z0-9_-]{0,15}$/u.test(rawExt)) {
+    throw new Error("invalid media format");
+  }
   if (!opts.tmpDir) {
     fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
   }
   return {
     tmpDir,
     id: opts.id ?? randomUUID(),
-    ext: opts.ext.startsWith(".") ? opts.ext : `.${opts.ext}`,
+    ext: rawExt,
   };
 }

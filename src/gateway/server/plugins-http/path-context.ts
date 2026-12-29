@@ -1,3 +1,5 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { prefixMatchPath } from "../../../plugins/http-path-prefix.js";
 import {
   PROTECTED_PLUGIN_ROUTE_PREFIXES,
   canonicalizePathForSecurity,
@@ -13,17 +15,11 @@ export type PluginRoutePathContext = {
 };
 
 function normalizeProtectedPrefix(prefix: string): string {
-  const collapsed = prefix.toLowerCase().replace(/\/{2,}/g, "/");
+  const collapsed = normalizeLowercaseStringOrEmpty(prefix).replace(/\/{2,}/g, "/");
   if (collapsed.length <= 1) {
     return collapsed || "/";
   }
   return collapsed.replace(/\/+$/, "");
-}
-
-export function prefixMatchPath(pathname: string, prefix: string): boolean {
-  return (
-    pathname === prefix || pathname.startsWith(`${prefix}/`) || pathname.startsWith(`${prefix}%`)
-  );
 }
 
 const NORMALIZED_PROTECTED_PLUGIN_ROUTE_PREFIXES =
@@ -37,6 +33,9 @@ export function isProtectedPluginRoutePathFromContext(context: PluginRoutePathCo
       ),
     )
   ) {
+    return true;
+  }
+  if (context.decodePassLimitReached) {
     return true;
   }
   if (!context.malformedEncoding) {

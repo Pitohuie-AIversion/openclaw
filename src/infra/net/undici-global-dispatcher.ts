@@ -1,13 +1,116 @@
-import * as net from "node:net";
-import { Agent, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
+import { isProxylineDispatcher } from "@openclaw/proxyline/dispatcher-brand";
+import {
+  resolveEnvHttpProxyAgentOptions,
+  type EnvHttpProxyAgentProxyOptions,
+} from "./proxy-env.js";
+import { resolveActiveManagedProxyTlsOptions } from "./proxy/managed-proxy-undici.js";
+import { setGlobalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
+import {
+  createUndiciAutoSelectFamilyConnectOptions,
+  resolveUndiciAutoSelectFamily,
+  withTemporaryUndiciAutoSelectFamily,
+} from "./undici-family-policy.js";
+import {
+  createHttp1Agent,
+  createHttp1EnvHttpProxyAgent,
+  loadUndiciGlobalDispatcherDeps,
+  type UndiciGlobalDispatcherDeps,
+} from "./undici-runtime.js";
 
 export const DEFAULT_UNDICI_STREAM_TIMEOUT_MS = 30 * 60 * 1000;
+const HTTP1_ONLY_DISPATCHER_OPTIONS = Object.freeze({
+  allowH2: false as const,
+});
 
-const AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 300;
+let lastAppliedTimeoutKey: string | null = null;
+let lastAppliedProxyBootstrapKey: string | null = null;
 
-let lastAppliedDispatcherKey: string | null = null;
+type DispatcherKind = "agent" | "env-proxy" | "proxyline-managed" | "unsupported";
+type SupportedDispatcherKind = Exclude<DispatcherKind, "unsupported">;
+type UndiciDispatcher = Parameters<UndiciGlobalDispatcherDeps["setGlobalDispatcher"]>[0];
+type UndiciDispatchOptions = Parameters<UndiciDispatcher["dispatch"]>[0];
+type UndiciDispatchHandler = Parameters<UndiciDispatcher["dispatch"]>[1];
+type CurrentDispatcherInfo = {
+  kind: SupportedDispatcherKind;
+  dispatcher: UndiciDispatcher;
+};
+type TimedProxylineManagedDispatcherState = {
+  autoSelectFamily: boolean | undefined;
+  timeoutMs: number;
+  dispatch: UndiciDispatcher["dispatch"];
+};
 
-type DispatcherKind = "agent" | "env-proxy" | "unsupported";
+const UNDICI_DISPATCH_HELPER_METHODS = new Set<PropertyKey>([
+  "compose",
+  "connect",
+  "pipeline",
+  "request",
+  "stream",
+  "upgrade",
+]);
+const UNDICI_DISPATCHER_LIFECYCLE_METHODS = new Set<PropertyKey>(["close", "destroy"]);
+
+const timedProxylineManagedDispatchers = new WeakMap<
+  object,
+  TimedProxylineManagedDispatcherState
+>();
+
+function isTimedProxylineManagedDispatcher(dispatcher: unknown): dispatcher is UndiciDispatcher {
+  return typeof dispatcher === "object" && dispatcher !== null
+    ? timedProxylineManagedDispatchers.has(dispatcher)
+    : false;
+}
+
+function createTimedProxylineManagedDispatcher(
+  dispatcher: UndiciDispatcher,
+  timeoutMs: number,
+  autoSelectFamily: boolean | undefined,
+): UndiciDispatcher {
+  const existingState = timedProxylineManagedDispatchers.get(dispatcher);
+  if (existingState) {
+    existingState.autoSelectFamily = autoSelectFamily;
+    existingState.timeoutMs = timeoutMs;
+    return dispatcher;
+  }
+
+  const state: TimedProxylineManagedDispatcherState = {
+    autoSelectFamily,
+    timeoutMs,
+    dispatch(options: UndiciDispatchOptions, handler: UndiciDispatchHandler): boolean {
+      return withTemporaryUndiciAutoSelectFamily(state.autoSelectFamily, () =>
+        dispatcher.dispatch(
+          {
+            ...options,
+            bodyTimeout: options.bodyTimeout ?? state.timeoutMs,
+            headersTimeout: options.headersTimeout ?? state.timeoutMs,
+            ...HTTP1_ONLY_DISPATCHER_OPTIONS,
+          },
+          handler,
+        ),
+      );
+    },
+  };
+  const proxy = new Proxy(dispatcher, {
+    get(target, property, receiver) {
+      if (property === "dispatch") {
+        return state.dispatch;
+      }
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (UNDICI_DISPATCHER_LIFECYCLE_METHODS.has(property)) {
+        return value.bind(target);
+      }
+      if (UNDICI_DISPATCH_HELPER_METHODS.has(property)) {
+        return (...args: unknown[]) => Reflect.apply(value, receiver, args);
+      }
+      return value;
+    },
+  });
+  timedProxylineManagedDispatchers.set(proxy, state);
+  return proxy;
+}
 
 function resolveDispatcherKind(dispatcher: unknown): DispatcherKind {
   const ctorName = (dispatcher as { constructor?: { name?: string } })?.constructor?.name;
@@ -16,6 +119,9 @@ function resolveDispatcherKind(dispatcher: unknown): DispatcherKind {
   }
   if (ctorName.includes("EnvHttpProxyAgent")) {
     return "env-proxy";
+  }
+  if (isTimedProxylineManagedDispatcher(dispatcher) || isProxylineDispatcher(dispatcher)) {
+    return "proxyline-managed";
   }
   if (ctorName.includes("ProxyAgent")) {
     return "unsupported";
@@ -26,88 +132,138 @@ function resolveDispatcherKind(dispatcher: unknown): DispatcherKind {
   return "unsupported";
 }
 
-function resolveAutoSelectFamily(): boolean | undefined {
-  if (typeof net.getDefaultAutoSelectFamily !== "function") {
-    return undefined;
-  }
-  try {
-    return net.getDefaultAutoSelectFamily();
-  } catch {
-    return undefined;
-  }
+function resolveEnvProxyBootstrapKey(options: EnvHttpProxyAgentProxyOptions): string {
+  const proxyTls = [...new Set([options.httpProxy, options.httpsProxy])].map((proxyUrl) =>
+    proxyUrl ? resolveActiveManagedProxyTlsOptions({ proxyUrl }) : undefined,
+  );
+  return JSON.stringify([options.httpProxy, options.httpsProxy, proxyTls]);
 }
 
-function resolveConnectOptions(
-  autoSelectFamily: boolean | undefined,
-): { autoSelectFamily: boolean; autoSelectFamilyAttemptTimeout: number } | undefined {
-  if (autoSelectFamily === undefined) {
-    return undefined;
+function resolveCurrentDispatcherInfo(
+  runtime: Pick<UndiciGlobalDispatcherDeps, "getGlobalDispatcher">,
+): CurrentDispatcherInfo | null {
+  let dispatcher: unknown;
+  try {
+    dispatcher = runtime.getGlobalDispatcher();
+  } catch {
+    return null;
+  }
+
+  const currentKind = resolveDispatcherKind(dispatcher);
+  if (currentKind === "unsupported") {
+    return null;
   }
   return {
-    autoSelectFamily,
-    autoSelectFamilyAttemptTimeout: AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
+    kind: currentKind,
+    dispatcher: dispatcher as UndiciDispatcher,
   };
 }
 
-function resolveDispatcherKey(params: {
-  kind: DispatcherKind;
-  timeoutMs: number;
-  autoSelectFamily: boolean | undefined;
-}): string {
-  const autoSelectToken =
-    params.autoSelectFamily === undefined ? "na" : params.autoSelectFamily ? "on" : "off";
-  return `${params.kind}:${params.timeoutMs}:${autoSelectToken}`;
+export function ensureGlobalUndiciEnvProxyDispatcher(): void {
+  const proxyOptions = resolveEnvHttpProxyAgentOptions();
+  if (!proxyOptions) {
+    return;
+  }
+  const runtime = loadUndiciGlobalDispatcherDeps();
+  const { setGlobalDispatcher } = runtime;
+  const nextBootstrapKey = resolveEnvProxyBootstrapKey(proxyOptions);
+  const currentKind = resolveCurrentDispatcherInfo(runtime)?.kind;
+  if (currentKind === undefined) {
+    return;
+  }
+  if (currentKind === "proxyline-managed") {
+    lastAppliedProxyBootstrapKey = nextBootstrapKey;
+    return;
+  }
+  if (currentKind === "env-proxy" && lastAppliedProxyBootstrapKey === null) {
+    lastAppliedProxyBootstrapKey = nextBootstrapKey;
+    return;
+  }
+  if (currentKind === "env-proxy" && lastAppliedProxyBootstrapKey === nextBootstrapKey) {
+    return;
+  }
+  try {
+    setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
+    lastAppliedProxyBootstrapKey = nextBootstrapKey;
+  } catch {}
 }
 
-export function ensureGlobalUndiciStreamTimeouts(opts?: { timeoutMs?: number }): void {
+export function ensureGlobalUndiciDispatcherStreamTimeouts(opts?: { timeoutMs?: number }): void {
   const timeoutMsRaw = opts?.timeoutMs ?? DEFAULT_UNDICI_STREAM_TIMEOUT_MS;
-  const timeoutMs = Math.max(1, Math.floor(timeoutMsRaw));
   if (!Number.isFinite(timeoutMsRaw)) {
     return;
   }
+  const timeoutMs = Math.max(DEFAULT_UNDICI_STREAM_TIMEOUT_MS, Math.floor(timeoutMsRaw));
+  setGlobalUndiciStreamTimeoutMs(timeoutMs);
+  const runtime = loadUndiciGlobalDispatcherDeps();
+  const current = resolveCurrentDispatcherInfo(runtime);
+  if (current === null) {
+    return;
+  }
+  const { dispatcher, kind } = current;
+  const autoSelectFamily = resolveUndiciAutoSelectFamily();
+  const autoSelectToken = autoSelectFamily === undefined ? "na" : autoSelectFamily ? "on" : "off";
+  const nextKey = `${kind}:${timeoutMs}:${autoSelectToken}`;
+  const needsProxylineWrapper =
+    kind === "proxyline-managed" && !isTimedProxylineManagedDispatcher(dispatcher);
+  if (lastAppliedTimeoutKey === nextKey && !needsProxylineWrapper) {
+    return;
+  }
 
-  let dispatcher: unknown;
+  const connect = createUndiciAutoSelectFamilyConnectOptions(autoSelectFamily);
   try {
-    dispatcher = getGlobalDispatcher();
-  } catch {
-    return;
-  }
-
-  const kind = resolveDispatcherKind(dispatcher);
-  if (kind === "unsupported") {
-    return;
-  }
-
-  const autoSelectFamily = resolveAutoSelectFamily();
-  const nextKey = resolveDispatcherKey({ kind, timeoutMs, autoSelectFamily });
-  if (lastAppliedDispatcherKey === nextKey) {
-    return;
-  }
-
-  const connect = resolveConnectOptions(autoSelectFamily);
-  try {
-    if (kind === "env-proxy") {
+    if (kind === "proxyline-managed") {
+      runtime.setGlobalDispatcher(
+        createTimedProxylineManagedDispatcher(dispatcher, timeoutMs, autoSelectFamily),
+      );
+    } else if (kind === "env-proxy") {
       const proxyOptions = {
+        ...resolveEnvHttpProxyAgentOptions(),
+        ...(connect ? { connect } : {}),
         bodyTimeout: timeoutMs,
         headersTimeout: timeoutMs,
-        ...(connect ? { connect } : {}),
-      } as ConstructorParameters<typeof EnvHttpProxyAgent>[0];
-      setGlobalDispatcher(new EnvHttpProxyAgent(proxyOptions));
+      };
+      runtime.setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
     } else {
-      setGlobalDispatcher(
-        new Agent({
-          bodyTimeout: timeoutMs,
-          headersTimeout: timeoutMs,
-          ...(connect ? { connect } : {}),
-        }),
+      runtime.setGlobalDispatcher(
+        createHttp1Agent({ connect, bodyTimeout: timeoutMs, headersTimeout: timeoutMs }),
       );
     }
-    lastAppliedDispatcherKey = nextKey;
-  } catch {
-    // Best-effort hardening only.
-  }
+    lastAppliedTimeoutKey = nextKey;
+  } catch {}
 }
 
 export function resetGlobalUndiciStreamTimeoutsForTests(): void {
-  lastAppliedDispatcherKey = null;
+  lastAppliedTimeoutKey = null;
+  lastAppliedProxyBootstrapKey = null;
+  setGlobalUndiciStreamTimeoutMs(undefined);
+}
+
+export function forceResetGlobalDispatcher(opts?: { preserveProxylineManaged?: boolean }): void {
+  lastAppliedTimeoutKey = null;
+  const proxyOptions = resolveEnvHttpProxyAgentOptions();
+  if (!proxyOptions) {
+    if (lastAppliedProxyBootstrapKey === null) {
+      return;
+    }
+    lastAppliedProxyBootstrapKey = null;
+    try {
+      const { setGlobalDispatcher } = loadUndiciGlobalDispatcherDeps();
+      setGlobalDispatcher(createHttp1Agent());
+    } catch {}
+    return;
+  }
+  try {
+    const runtime = loadUndiciGlobalDispatcherDeps();
+    const { setGlobalDispatcher } = runtime;
+    if (opts?.preserveProxylineManaged) {
+      const current = resolveCurrentDispatcherInfo(runtime);
+      if (current?.kind === "proxyline-managed") {
+        lastAppliedProxyBootstrapKey = resolveEnvProxyBootstrapKey(proxyOptions);
+        return;
+      }
+    }
+    setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
+    lastAppliedProxyBootstrapKey = resolveEnvProxyBootstrapKey(proxyOptions);
+  } catch {}
 }

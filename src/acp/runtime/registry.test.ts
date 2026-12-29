@@ -1,44 +1,46 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withPluginRuntimePluginScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { AcpRuntimeError } from "./errors.js";
 import {
-  __testing,
+  testing,
   getAcpRuntimeBackend,
   registerAcpRuntimeBackend,
   requireAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner,
   unregisterAcpRuntimeBackend,
 } from "./registry.js";
-import type { AcpRuntime } from "./types.js";
 
 function createRuntimeStub(): AcpRuntime {
   return {
-    ensureSession: vi.fn(async (input) => ({
-      sessionKey: input.sessionKey,
-      backend: "stub",
-      runtimeSessionName: `${input.sessionKey}:runtime`,
-    })),
-    runTurn: vi.fn(async function* () {
-      // no-op stream
-    }),
-    cancel: vi.fn(async () => {}),
-    close: vi.fn(async () => {}),
+    async ensureSession(input) {
+      return {
+        sessionKey: input.sessionKey,
+        backend: "stub",
+        runtimeSessionName: `${input.sessionKey}:runtime`,
+      };
+    },
+    async *runTurn() {},
+    async cancel() {},
+    async close() {},
   };
 }
 
 describe("acp runtime registry", () => {
   beforeEach(() => {
-    __testing.resetAcpRuntimeBackendsForTests();
+    testing.resetAcpRuntimeBackendsForTests();
   });
 
-  it("registers and resolves backends by id", () => {
-    const runtime = createRuntimeStub();
-    registerAcpRuntimeBackend({ id: "acpx", runtime });
-
-    const backend = getAcpRuntimeBackend("acpx");
-    expect(backend?.id).toBe("acpx");
-    expect(backend?.runtime).toBe(runtime);
+  afterEach(() => {
+    testing.resetAcpRuntimeBackendsForTests();
   });
 
-  it("prefers a healthy backend when resolving without explicit id", () => {
+  it("throws a typed missing-backend error when no backend is registered", () => {
+    expect(() => requireAcpRuntimeBackend()).toThrowError(AcpRuntimeError);
+    expect(() => requireAcpRuntimeBackend()).toThrowError(/ACP runtime backend is not configured/i);
+  });
+
+  it("resolves the first healthy backend when requireAcpRuntimeBackend has no explicit id", () => {
     const unhealthyRuntime = createRuntimeStub();
     const healthyRuntime = createRuntimeStub();
 
@@ -53,13 +55,9 @@ describe("acp runtime registry", () => {
       healthy: () => true,
     });
 
-    const backend = getAcpRuntimeBackend();
-    expect(backend?.id).toBe("healthy");
-  });
-
-  it("throws a typed missing-backend error when no backend is registered", () => {
-    expect(() => requireAcpRuntimeBackend()).toThrowError(AcpRuntimeError);
-    expect(() => requireAcpRuntimeBackend()).toThrowError(/ACP runtime backend is not configured/i);
+    const backend = requireAcpRuntimeBackend();
+    expect(backend.id).toBe("healthy");
+    expect(backend.runtime).toBe(healthyRuntime);
   });
 
   it("throws a typed unavailable error when the requested backend is unhealthy", () => {
@@ -84,16 +82,32 @@ describe("acp runtime registry", () => {
     expect(getAcpRuntimeBackend("acpx")).toBeNull();
   });
 
-  it("keeps backend state on a global registry for cross-loader access", () => {
+  it("keeps backend registrations across module reloads", async () => {
     const runtime = createRuntimeStub();
-    const sharedState = __testing.getAcpRuntimeRegistryGlobalStateForTests();
+    registerAcpRuntimeBackend({ id: "acpx", runtime });
 
-    sharedState.backendsById.set("acpx", {
-      id: "acpx",
-      runtime,
-    });
+    vi.resetModules();
+    const reloaded = await import("./registry.js");
 
-    const backend = getAcpRuntimeBackend("acpx");
-    expect(backend?.runtime).toBe(runtime);
+    expect(reloaded.requireAcpRuntimeBackend("acpx").runtime).toBe(runtime);
+  });
+
+  it("records the plugin that registered each exact backend runtime", () => {
+    const owned = createRuntimeStub();
+    withPluginRuntimePluginScope({ pluginId: "acpx" }, () =>
+      registerAcpRuntimeBackend({ id: "acpx", runtime: owned }),
+    );
+    registerAcpRuntimeBackend({ id: "unscoped", runtime: createRuntimeStub() });
+    registerAcpRuntimeBackend({ id: "acpx", runtime: owned, healthy: () => true });
+
+    expect(resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: owned })).toBe("acpx");
+    expect(
+      resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: createRuntimeStub() }),
+    ).toBeUndefined();
+    expect(resolveAcpRuntimeBackendOwner(requireAcpRuntimeBackend("unscoped"))).toBeUndefined();
+
+    const replacement = createRuntimeStub();
+    registerAcpRuntimeBackend({ id: "acpx", runtime: replacement });
+    expect(resolveAcpRuntimeBackendOwner({ id: "acpx", runtime: replacement })).toBeUndefined();
   });
 });

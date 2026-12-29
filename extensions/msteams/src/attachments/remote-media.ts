@@ -1,45 +1,34 @@
-import type { SsrFPolicy } from "openclaw/plugin-sdk/msteams";
-import { getMSTeamsRuntime } from "../runtime.js";
-import { inferPlaceholder } from "./shared.js";
+import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
+import { resolveMSTeamsMediaKind } from "./html.js";
 import type { MSTeamsInboundMedia } from "./types.js";
-
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export async function downloadAndStoreMSTeamsRemoteMedia(params: {
   url: string;
   filePathHint: string;
+  fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   maxBytes: number;
-  fetchImpl?: FetchLike;
-  ssrfPolicy?: SsrFPolicy;
   contentTypeHint?: string;
-  placeholder?: string;
-  preserveFilenames?: boolean;
+  kind?: MSTeamsInboundMedia["kind"];
 }): Promise<MSTeamsInboundMedia> {
-  const fetched = await getMSTeamsRuntime().channel.media.fetchRemoteMedia({
-    url: params.url,
-    fetchImpl: params.fetchImpl,
-    filePathHint: params.filePathHint,
-    maxBytes: params.maxBytes,
-    ssrfPolicy: params.ssrfPolicy,
-  });
-  const mime = await getMSTeamsRuntime().media.detectMime({
-    buffer: fetched.buffer,
-    headerMime: fetched.contentType ?? params.contentTypeHint,
-    filePath: params.filePathHint,
-  });
-  const originalFilename = params.preserveFilenames ? params.filePathHint : undefined;
-  const saved = await getMSTeamsRuntime().channel.media.saveMediaBuffer(
-    fetched.buffer,
-    mime ?? params.contentTypeHint,
-    "inbound",
-    params.maxBytes,
-    originalFilename,
-  );
-  return {
-    path: saved.path,
-    contentType: saved.contentType,
-    placeholder:
-      params.placeholder ??
-      inferPlaceholder({ contentType: saved.contentType, fileName: params.filePathHint }),
-  };
+  const response = await params.fetchImpl(params.url, { redirect: "follow" });
+  try {
+    const saved = await saveResponseMedia(response, {
+      sourceUrl: params.url,
+      filePathHint: params.filePathHint,
+      maxBytes: params.maxBytes,
+      fallbackContentType: params.contentTypeHint,
+    });
+    return {
+      path: saved.path,
+      contentType: saved.contentType,
+      kind:
+        params.kind ??
+        resolveMSTeamsMediaKind({
+          contentType: saved.contentType,
+          fileName: params.filePathHint,
+        }),
+    };
+  } finally {
+    await response.body?.cancel().catch(() => undefined);
+  }
 }

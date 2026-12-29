@@ -1,6 +1,10 @@
 import type { MsgContext } from "../auto-reply/templating.js";
-import type { OpenClawConfig } from "../config/config.js";
-import { recordSessionMetaFromInbound, resolveStorePath } from "../config/sessions.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+
+const loadInboundSessionRuntime = createLazyRuntimeModule(
+  () => import("../config/sessions/inbound.runtime.js"),
+);
 
 export async function recordInboundSessionMetaSafe(params: {
   cfg: OpenClawConfig;
@@ -9,11 +13,12 @@ export async function recordInboundSessionMetaSafe(params: {
   ctx: MsgContext;
   onError?: (error: unknown) => void;
 }): Promise<void> {
-  const storePath = resolveStorePath(params.cfg.session?.store, {
+  const runtime = await loadInboundSessionRuntime();
+  const storePath = runtime.resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: params.agentId,
   });
   try {
-    await recordSessionMetaFromInbound({
+    await runtime.recordInboundSessionMeta({
       storePath,
       sessionKey: params.sessionKey,
       ctx: params.ctx,

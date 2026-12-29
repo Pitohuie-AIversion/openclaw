@@ -1,81 +1,85 @@
-import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  recordSessionMetaFromInbound,
-  type GroupKeyResolution,
-  type SessionEntry,
-  updateLastRoute,
-} from "../config/sessions.js";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import type { InboundLastRouteUpdate, RecordInboundSession } from "./session.types.js";
 
-function normalizeSessionStoreKey(sessionKey: string): string {
-  return sessionKey.trim().toLowerCase();
-}
+const loadInboundSessionRuntime = createLazyRuntimeModule(
+  () => import("../config/sessions/inbound.runtime.js"),
+);
 
-export type InboundLastRouteUpdate = {
-  sessionKey: string;
-  channel: SessionEntry["lastChannel"];
-  to: string;
-  accountId?: string;
-  threadId?: string | number;
-  mainDmOwnerPin?: {
-    ownerRecipient: string;
-    senderRecipient: string;
-    onSkip?: (params: { ownerRecipient: string; senderRecipient: string }) => void;
-  };
-};
-
-function shouldSkipPinnedMainDmRouteUpdate(
-  pin: InboundLastRouteUpdate["mainDmOwnerPin"] | undefined,
-): boolean {
+/** Main session key whose route this turn must keep because the sender is not the pinned owner. */
+export function resolvePinnedMainDmRouteSessionKey(
+  update: InboundLastRouteUpdate | undefined,
+): string | undefined {
+  const pin = update?.mainDmOwnerPin;
   if (!pin) {
-    return false;
+    return undefined;
   }
-  const owner = pin.ownerRecipient.trim().toLowerCase();
-  const sender = pin.senderRecipient.trim().toLowerCase();
+  const owner = normalizeLowercaseStringOrEmpty(pin.ownerRecipient);
+  const sender = normalizeLowercaseStringOrEmpty(pin.senderRecipient);
   if (!owner || !sender || owner === sender) {
-    return false;
+    return undefined;
   }
-  pin.onSkip?.({ ownerRecipient: pin.ownerRecipient, senderRecipient: pin.senderRecipient });
-  return true;
+  return normalizeSessionKeyPreservingOpaquePeerIds(update.sessionKey);
 }
 
-export async function recordInboundSession(params: {
-  storePath: string;
-  sessionKey: string;
-  ctx: MsgContext;
-  groupResolution?: GroupKeyResolution | null;
-  createIfMissing?: boolean;
-  updateLastRoute?: InboundLastRouteUpdate;
-  onRecordError: (err: unknown) => void;
-}): Promise<void> {
+export async function recordInboundSession(
+  params: Parameters<RecordInboundSession>[0],
+): Promise<void> {
   const { storePath, sessionKey, ctx, groupResolution, createIfMissing } = params;
-  const canonicalSessionKey = normalizeSessionStoreKey(sessionKey);
-  void recordSessionMetaFromInbound({
-    storePath,
-    sessionKey: canonicalSessionKey,
-    ctx,
-    groupResolution,
-    createIfMissing,
-  }).catch(params.onRecordError);
-
+  const canonicalSessionKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
   const update = params.updateLastRoute;
+  const pinnedSessionKey = resolvePinnedMainDmRouteSessionKey(update);
+  const runtime = await loadInboundSessionRuntime();
+  const write = runtime.recordInboundSessionMeta(
+    {
+      storePath,
+      sessionKey: canonicalSessionKey,
+      ctx,
+      groupResolution,
+      createIfMissing,
+      assertCommitAllowed: params.assertAuthority,
+    },
+    { keepDeliveryRoute: pinnedSessionKey === canonicalSessionKey },
+  );
+  const metaTask = write.catch(async (err: unknown) => {
+    try {
+      await Promise.resolve(params.onRecordError(err));
+    } catch {}
+  });
+  params.trackSessionMetaTask?.(metaTask);
+  await write.catch(async (err: unknown) => {
+    const { AgentDatabaseAdmissionError } = await import("../state/agent-database-admission.js");
+    if (
+      err instanceof AgentDatabaseAdmissionError &&
+      err.refusal.code === "agent-database-inspection-pending"
+    ) {
+      throw err;
+    }
+  });
+
   if (!update) {
     return;
   }
-  if (shouldSkipPinnedMainDmRouteUpdate(update.mainDmOwnerPin)) {
+  const pin = update.mainDmOwnerPin;
+  if (pinnedSessionKey && pin) {
+    pin.onSkip?.({ ownerRecipient: pin.ownerRecipient, senderRecipient: pin.senderRecipient });
     return;
   }
-  const targetSessionKey = normalizeSessionStoreKey(update.sessionKey);
-  await updateLastRoute({
+  const targetSessionKey = normalizeSessionKeyPreservingOpaquePeerIds(update.sessionKey);
+  await runtime.updateSessionLastRoute({
     storePath,
     sessionKey: targetSessionKey,
+    route: update.route,
     deliveryContext: {
       channel: update.channel,
       to: update.to,
       accountId: update.accountId,
       threadId: update.threadId,
     },
-    // Avoid leaking inbound origin metadata into a different target session.
     ctx: targetSessionKey === canonicalSessionKey ? ctx : undefined,
     groupResolution,
+    createIfMissing,
+    workerGuard: { assertMutationAllowed: params.assertAuthority },
   });
 }

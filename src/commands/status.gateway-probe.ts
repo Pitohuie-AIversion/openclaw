@@ -1,24 +1,17 @@
-import type { loadConfig } from "../config/config.js";
-import { resolveGatewayProbeAuthSafe } from "../gateway/probe-auth.js";
-export { pickGatewaySelfPresence } from "./gateway-presence.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  resolveGatewayProbeAuthSafeWithSecretInputs,
+  resolveGatewayProbeTarget,
+} from "../gateway/probe-auth.js";
 
-export function resolveGatewayProbeAuthResolution(cfg: ReturnType<typeof loadConfig>): {
-  auth: {
-    token?: string;
-    password?: string;
-  };
-  warning?: string;
-} {
-  return resolveGatewayProbeAuthSafe({
+export async function resolveGatewayProbeAuthResolution(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const target = resolveGatewayProbeTarget(cfg);
+  return resolveGatewayProbeAuthSafeWithSecretInputs({
     cfg,
-    mode: cfg.gateway?.mode === "remote" ? "remote" : "local",
-    env: process.env,
+    mode: target.mode,
+    env,
   });
-}
-
-export function resolveGatewayProbeAuth(cfg: ReturnType<typeof loadConfig>): {
-  token?: string;
-  password?: string;
-} {
-  return resolveGatewayProbeAuthResolution(cfg).auth;
 }

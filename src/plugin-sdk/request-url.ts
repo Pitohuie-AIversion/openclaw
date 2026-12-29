@@ -1,3 +1,5 @@
+export { isLoopbackHost } from "../gateway/net.js";
+
 export function resolveRequestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") {
     return input;

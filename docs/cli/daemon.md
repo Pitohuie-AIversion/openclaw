@@ -3,14 +3,12 @@ summary: "CLI reference for `openclaw daemon` (legacy alias for gateway service 
 read_when:
   - You still use `openclaw daemon ...` in scripts
   - You need service lifecycle commands (install/start/stop/restart/status)
-title: "daemon"
+title: "Daemon"
 ---
 
 # `openclaw daemon`
 
-Legacy alias for Gateway service management commands.
-
-`openclaw daemon ...` maps to the same service control surface as `openclaw gateway ...` service commands.
+An older name for the Gateway service commands. Use [`openclaw gateway`](/cli/gateway) in new scripts; it has the same subcommands and the full documentation.
 
 ## Usage
 
@@ -23,29 +21,31 @@ openclaw daemon restart
 openclaw daemon uninstall
 ```
 
-## Subcommands
+## Subcommands and options
 
-- `status`: show service install state and probe Gateway health
-- `install`: install service (`launchd`/`systemd`/`schtasks`)
-- `uninstall`: remove service
-- `start`: start service
-- `stop`: stop service
-- `restart`: restart service
+| Subcommand  | Options                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------- |
+| `status`    | `--url`, `--port`, `--token`, `--password`, `--timeout`, `--no-probe`, `--require-rpc`, `--deep`, `--json`     |
+| `install`   | `--port`, `--runtime <node\|bun>`, `--runtime-path <path>`, `--token`, `--wrapper <path>`, `--force`, `--json` |
+| `uninstall` | `--json`                                                                                                       |
+| `start`     | `--json`                                                                                                       |
+| `stop`      | `--force`, `--json`, `--disable` (macOS only: do not start again by itself until the next `start`)             |
+| `restart`   | `--force`, `--safe`, `--skip-deferral`, `--wait <duration>`, `--json`                                          |
 
-## Common options
+- `status --deep` also looks for other Gateway services on this machine and checks plugin settings. `--port` and `--url` cannot be combined.
+- `install --force` reinstalls the service and can restart a running Gateway.
+- `install` uses Node by default. `--runtime bun` needs Bun 1.4.4 or later.
+- `restart --safe` waits up to 5 minutes for active work, then restarts anyway. Add `--skip-deferral` to not wait; replies in progress can be cut off. `--force` restarts immediately. See [Restart the Gateway](/cli/gateway#restart-the-gateway).
 
-- `status`: `--url`, `--token`, `--password`, `--timeout`, `--no-probe`, `--deep`, `--json`
-- `install`: `--port`, `--runtime <node|bun>`, `--token`, `--force`, `--json`
-- lifecycle (`uninstall|start|stop|restart`): `--json`
+## Token problems
 
-Notes:
+- `status --json` reports `rpc.authWarning` when it cannot read the token from a SecretRef. Fix the secret source, or pass `--token` or `--password`.
+- `install` stops if a SecretRef for `gateway.auth.token` cannot be resolved.
+- If both `gateway.auth.token` and `gateway.auth.password` are set, set `gateway.auth.mode` before you install.
 
-- `status` resolves configured auth SecretRefs for probe auth when possible.
-- On Linux systemd installs, `status` token-drift checks include both `Environment=` and `EnvironmentFile=` unit sources.
-- When token auth requires a token and `gateway.auth.token` is SecretRef-managed, `install` validates that the SecretRef is resolvable but does not persist the resolved token into service environment metadata.
-- If token auth requires a token and the configured token SecretRef is unresolved, install fails closed.
-- If both `gateway.auth.token` and `gateway.auth.password` are configured and `gateway.auth.mode` is unset, install is blocked until mode is set explicitly.
+To run several Gateways on one machine, see [Multiple gateways](/gateway#multiple-gateways-same-host).
 
-## Prefer
+## Related
 
-Use [`openclaw gateway`](/cli/gateway) for current docs and examples.
+- [CLI reference](/cli)
+- [Gateway runbook](/gateway)

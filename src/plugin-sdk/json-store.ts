@@ -1,31 +1,16 @@
-import fs from "node:fs";
-import { writeJsonAtomic } from "../infra/json-files.js";
-import { safeParseJson } from "../utils.js";
+import { tryReadJsonSync, writeJson, writeJsonSync } from "../infra/json-files.js";
 
-export async function readJsonFileWithFallback<T>(
-  filePath: string,
-  fallback: T,
-): Promise<{ value: T; exists: boolean }> {
-  try {
-    const raw = await fs.promises.readFile(filePath, "utf-8");
-    const parsed = safeParseJson<T>(raw);
-    if (parsed == null) {
-      return { value: fallback, exists: true };
-    }
-    return { value: parsed, exists: true };
-  } catch (err) {
-    const code = (err as { code?: string }).code;
-    if (code === "ENOENT") {
-      return { value: fallback, exists: false };
-    }
-    return { value: fallback, exists: false };
-  }
+// oxlint-disable-next-line typescript-eslint/no-unnecessary-type-parameters -- public SDK compatibility helper.
+export function loadJsonFile<T = unknown>(filePath: string): T | undefined {
+  return tryReadJsonSync<T>(filePath) ?? undefined;
 }
 
+export const saveJsonFile = writeJsonSync;
+
 export async function writeJsonFileAtomically(filePath: string, value: unknown): Promise<void> {
-  await writeJsonAtomic(filePath, value, {
+  await writeJson(filePath, value, {
     mode: 0o600,
+    dirMode: 0o700,
     trailingNewline: true,
-    ensureDirMode: 0o700,
   });
 }

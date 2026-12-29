@@ -1,132 +1,157 @@
 ---
-summary: "What the OpenClaw system prompt contains and how it is assembled"
+summary: "What OpenClaw puts in the system prompt, and which files and settings change it"
 read_when:
-  - Editing system prompt text, tools list, or time/heartbeat sections
-  - Changing workspace bootstrap or skills injection behavior
-title: "System Prompt"
+  - You want to change what your agent is told, or how much context it uses
+  - You are debugging a workspace file or skill that the agent does not see
+title: "System prompt"
 ---
 
-# System Prompt
+OpenClaw writes the system prompt for every agent run. You shape it with workspace files,
+skills, and a few settings. To see what your agent gets, send `/context list` or
+`/context detail`; see [Context](/concepts/context).
 
-OpenClaw builds a custom system prompt for every agent run. The prompt is **OpenClaw-owned** and does not use the pi-coding-agent default prompt.
+<Warning>
+The prompt guides the agent. It is not a security boundary. Tool policy, exec approvals,
+sandboxing, and channel allowlists decide what can actually run.
+</Warning>
 
-The prompt is assembled by OpenClaw and injected into each agent run.
+<a id="structure" />
 
-## Structure
+## What the prompt contains
 
-The prompt is intentionally compact and uses fixed sections:
+| Section                       | What it tells the agent                                                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Communication and tool style  | Use language that suits the user, and say what comes next before tool calls.                                                               |
+| Execution Bias                | Do what was asked, stay read-only for reviews, check the result, and never alter tests to make them pass.                                  |
+| Care                          | Look before editing existing config, use shared credentials as asked without repeating them, and explain a block with its smallest fix.    |
+| Tooling                       | Use cron for later work instead of waiting in a loop, and delegate only when it helps.                                                     |
+| Skills                        | Which skills exist and how to load them.                                                                                                   |
+| OpenClaw Control              | Make config changes through the `openclaw` tool, under your [effective permissions](/gateway/permission-modes#delegated-setup-and-repair). |
+| Messaging                     | Use OpenClaw for connected channels, and when to stay silent. See [Silent replies](/concepts/messages#silent-replies).                     |
+| Workspace and Project Context | The working directory and your workspace files.                                                                                            |
+| Documentation                 | Where the OpenClaw docs and source are.                                                                                                    |
+| Sandbox and Exec Approvals    | Sandbox paths, and when to ask for approval.                                                                                               |
+| Output and UI                 | Attachments, reply tags, collapsible details, widgets, dashboards, and portals, when the channel supports them.                            |
+| Runtime                       | Host, OS, node, model, repository, and session.                                                                                            |
 
-- **Tooling**: current tool list + short descriptions.
-- **Safety**: short guardrail reminder to avoid power-seeking behavior or bypassing oversight.
-- **Skills** (when available): tells the model how to load skill instructions on demand.
-- **OpenClaw Self-Update**: how to run `config.apply` and `update.run`.
-- **Workspace**: working directory (`agents.defaults.workspace`).
-- **Documentation**: local path to OpenClaw docs (repo or npm package) and when to read them.
-- **Workspace Files (injected)**: indicates bootstrap files are included below.
-- **Sandbox** (when enabled): indicates sandboxed runtime, sandbox paths, and whether elevated exec is available.
-- **Current Date & Time**: user-local time, timezone, and time format.
-- **Reply Tags**: optional reply tag syntax for supported providers.
-- **Heartbeats**: heartbeat prompt and ack behavior.
-- **Runtime**: host, OS, node, model, repo root (when detected), thinking level (one line).
-- **Reasoning**: current visibility level + /reasoning toggle hint.
+The date, your time zone, and running background work are sent with each turn, outside the
+system prompt. This keeps the prompt cached; see
+[Prompt caching](/reference/prompt-caching).
 
-Safety guardrails in the system prompt are advisory. They guide model behavior but do not enforce policy. Use tool policy, exec approvals, sandboxing, and channel allowlists for hard enforcement; operators can disable these by design.
+A session on a node gets the same agent files, skills, and memory guidance as one on the
+Gateway. The node adds only its own workspace path, host, OS, and shell.
 
-## Prompt modes
+Native Codex threads use OpenClaw's policy sections instead of Codex's model prompt. See
+[Workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files).
 
-OpenClaw can render smaller system prompts for sub-agents. The runtime sets a
-`promptMode` for each run (not a user-facing config):
+## Settings that change the prompt
 
-- `full` (default): includes all sections above.
-- `minimal`: used for sub-agents; omits **Skills**, **Memory Recall**, **OpenClaw
-  Self-Update**, **Model Aliases**, **User Identity**, **Reply Tags**,
-  **Messaging**, **Silent Replies**, and **Heartbeats**. Tooling, **Safety**,
-  Workspace, Sandbox, Current Date & Time (when known), Runtime, and injected
-  context stay available.
-- `none`: returns only the base identity line.
+| Key                                         | Default                                            | Effect                                                                                       |
+| ------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `agents.defaults.workspace`                 | `~/.openclaw/workspace`                            | Where your agent's files are.                                                                |
+| `agents.entries.*.sharedAgentsDir`          | Off                                                | Loads a shared `AGENTS.md`, such as `~/.agents/AGENTS.md`, along with the workspace one.     |
+| `agents.defaults.userTimezone`              | The Gateway host's time zone                       | Time zone for dates. See [Timezones](/concepts/timezone).                                    |
+| `agents.defaults.subagents.delegationMode`  | `"prefer"` in main sessions, `"suggest"` elsewhere | `"prefer"` adds a section about when to delegate. It changes guidance only, not tool access. |
+| `tools.updatePlan`                          | On                                                 | Enables the progress card and its guidance.                                                  |
+| `plugins.entries.openai.config.personality` | `"friendly"`                                       | Tone for OpenAI models. `"on"` means `"friendly"`; `"off"` removes the friendly tone.        |
 
-When `promptMode=minimal`, extra injected prompts are labeled **Subagent
-Context** instead of **Group Chat Context**.
+At the `ultra` thinking level, the prompt also encourages parallel subagents when the
+agent can spawn them.
+
+To change the voice of your agent, edit `SOUL.md`; see the
+[SOUL.md personality guide](/concepts/soul).
+
+Provider plugins can add their own guidance above or below the cached part of the prompt,
+and replace the `interaction_style`, `tool_call_style`, and `execution_bias` sections. For a
+change that applies to every model, use the `before_prompt_build` hook.
 
 ## Workspace bootstrap injection
 
-Bootstrap files are trimmed and appended under **Project Context** so the model sees identity and profile context without needing explicit reads:
+OpenClaw adds these files from the agent's workspace:
 
 - `AGENTS.md`
 - `SOUL.md`
-- `TOOLS.md`
 - `IDENTITY.md`
 - `USER.md`
-- `HEARTBEAT.md`
-- `BOOTSTRAP.md` (only on brand-new workspaces)
-- `MEMORY.md` and/or `memory.md` (when present in the workspace; either or both may be injected)
+- `BOOTSTRAP.md` (new workspaces only)
+- `MEMORY.md`, when it exists
 
-All of these files are **injected into the context window** on every turn, which
-means they consume tokens. Keep them concise — especially `MEMORY.md`, which can
-grow over time and lead to unexpectedly high context usage and more frequent
-compaction.
+Keep them short; they are sent with every turn. Daily notes in `memory/*.md` are not
+added. The agent reads them with `memory_search` or `memory_get`. After `/new` or
+`/reset`, the first turn can include recent daily notes.
 
-> **Note:** `memory/*.md` daily files are **not** injected automatically. They
-> are accessed on demand via the `memory_search` and `memory_get` tools, so they
-> do not count against the context window unless the model explicitly reads them.
+When a session works in another folder, such as a project worktree, that folder adds only
+its own `AGENTS.md`. The other files still come from the agent's workspace. If the folder
+is a checkout of the agent workspace's own Git repository, the files come from that
+checkout. Your [personal `USER.md`](/concepts/user-model#personal-user-files-on-a-shared-gateway)
+always comes from the agent's workspace. Links that point outside the workspace are
+treated as missing files.
 
-Large files are truncated with a marker. The max per-file size is controlled by
-`agents.defaults.bootstrapMaxChars` (default: 20000). Total injected bootstrap
-content across files is capped by `agents.defaults.bootstrapTotalMaxChars`
-(default: 150000). Missing files inject a short missing-file marker. When truncation
-occurs, OpenClaw can inject a warning block in Project Context; control this with
-`agents.defaults.bootstrapPromptTruncationWarning` (`off`, `once`, `always`;
-default: `once`).
+Subagents get only `AGENTS.md`.
 
-Sub-agent sessions only inject `AGENTS.md` and `TOOLS.md` (other bootstrap files
-are filtered out to keep the sub-agent context small).
+### Size limits
 
-Internal hooks can intercept this step via `agent:bootstrap` to mutate or replace
-the injected bootstrap files (for example swapping `SOUL.md` for an alternate persona).
+| Limit               | Config key                               | Default |
+| ------------------- | ---------------------------------------- | ------- |
+| Characters per file | `agents.defaults.bootstrapMaxChars`      | 20000   |
+| Characters in total | `agents.defaults.bootstrapTotalMaxChars` | 60000   |
 
-To inspect how much each injected file contributes (raw vs injected, truncation, plus tool schema overhead), use `/context list` or `/context detail`. See [Context](/concepts/context).
+A file over the limit is shortened in the prompt, and the agent is told to read the file
+itself. The file on disk does not change. `/context`, `/status`, and Doctor show which
+files were cut. If `MEMORY.md` is cut often, move detail into `memory/*.md` or raise the
+limit.
+
+### On the Codex harness
+
+- Codex loads `AGENTS.md` from the working folder itself.
+- `SOUL.md`, `IDENTITY.md`, and the workspace `USER.md` are sent as thread instructions, so Codex subagents get them too.
+- A personal `USER.md` works only with the bundled Codex app-server. External and Desktop connections leave it out and log a warning.
+- `MEMORY.md` is read with the memory tools. It is added to the prompt only when those tools are not available.
+
+To replace or change these files from code, use the `agent:bootstrap` hook event.
+
+<a id="prompt-modes" />
+
+## Subagent prompts
+
+Subagents get a shorter prompt without memory recall, messaging, reply formatting, model
+aliases, and user identity. Tools, skills, care guidance, workspace, and sandbox sections
+stay. OpenClaw picks the mode; it is not a setting.
 
 ## Time handling
 
-The system prompt includes a dedicated **Current Date & Time** section when the
-user timezone is known. To keep the prompt cache-stable, it now only includes
-the **time zone** (no dynamic clock or time format).
-
-Use `session_status` when the agent needs the current time; the status card
-includes a timestamp line.
-
-Configure with:
-
-- `agents.defaults.userTimezone`
-- `agents.defaults.timeFormat` (`auto` | `12` | `24`)
-
-See [Date & Time](/date-time) for full behavior details.
+The agent gets your local date and time zone with each turn, but not the exact time. When
+it needs that, it calls `session_status`. Set `agents.defaults.userTimezone` to change the
+time zone. See [Date & Time](/date-time).
 
 ## Skills
 
-When eligible skills exist, OpenClaw injects a compact **available skills list**
-(`formatSkillsForPrompt`) that includes the **file path** for each skill. The
-prompt instructs the model to use `read` to load the SKILL.md at the listed
-location (workspace, managed, or bundled). If no skills are eligible, the
-Skills section is omitted.
+The prompt lists the skills your agent can use, and the agent reads a skill only when it
+needs it. With `skills_search` available, the list has names only. In Code Mode with skill
+search, the list is left out and the agent searches instead.
 
-```
-<available_skills>
-  <skill>
-    <name>...</name>
-    <description>...</description>
-    <location>...</location>
-  </skill>
-</available_skills>
-```
+A skill is listed when its requirements are met, its plugin is enabled, and the agent's
+allowlist (`agents.defaults.skills` or `agents.entries.*.skills`) includes it.
 
-This keeps the base prompt small while still enabling targeted skill usage.
+| Scope     | Skill list size                                      | Tool result and excerpt size       |
+| --------- | ---------------------------------------------------- | ---------------------------------- |
+| Global    | `skills.limits.maxSkillsPromptChars`                 | `agents.defaults.contextLimits.*`  |
+| Per-agent | `agents.entries.*.skillsLimits.maxSkillsPromptChars` | `agents.entries.*.contextLimits.*` |
 
 ## Documentation
 
-When available, the system prompt includes a **Documentation** section that points to the
-local OpenClaw docs directory (either `docs/` in the repo workspace or the bundled npm
-package docs) and also notes the public mirror, source repo, community Discord, and
-ClawHub ([https://clawhub.com](https://clawhub.com)) for skills discovery. The prompt instructs the model to consult local docs first
-for OpenClaw behavior, commands, configuration, or architecture, and to run
-`openclaw status` itself when possible (asking the user only when it lacks access).
+The prompt points the agent to the local docs, or to
+[https://docs.openclaw.ai](https://docs.openclaw.ai) when there is no local copy. The agent
+is told to use these docs for questions about OpenClaw, and to check
+[`session_status`](/concepts/session-tool#status-and-orchestration-helpers) with
+`capabilities: true` before it says that something is not possible.
+
+A sandboxed agent sees local docs only when they are already mounted. If it has neither
+local docs nor a web tool, it is told to say that it could not check.
+
+## Related
+
+- [Agent loop](/concepts/agent-loop)
+- [Agent runtime](/concepts/agent)
+- [Agent workspace](/concepts/agent-workspace)
+- [Context engine](/concepts/context-engine)

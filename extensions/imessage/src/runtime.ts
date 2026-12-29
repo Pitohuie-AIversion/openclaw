@@ -1,6 +1,12 @@
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk/compat";
-import type { PluginRuntime } from "openclaw/plugin-sdk/imessage";
+import type { PluginRuntime } from "openclaw/plugin-sdk/core";
+import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 
-const { setRuntime: setIMessageRuntime, getRuntime: getIMessageRuntime } =
-  createPluginRuntimeStore<PluginRuntime>("iMessage runtime not initialized");
-export { getIMessageRuntime, setIMessageRuntime };
+const {
+  getRuntime: getIMessageRuntime,
+  setRuntime: setIMessageRuntime,
+  tryGetRuntime: getOptionalIMessageRuntime,
+} = createPluginRuntimeStore<PluginRuntime>({
+  pluginId: "imessage",
+  errorMessage: "iMessage runtime not initialized",
+});
+export { getIMessageRuntime, getOptionalIMessageRuntime, setIMessageRuntime };

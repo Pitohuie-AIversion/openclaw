@@ -1,29 +1,34 @@
 import { hashTextSha256 } from "./hash.js";
 import type { SandboxBrowserConfig, SandboxDockerConfig, SandboxWorkspaceAccess } from "./types.js";
 
+export const SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH = "explicit-config-env-v1";
+
 type SandboxHashInput = {
   docker: SandboxDockerConfig;
+  dockerEnvPolicyEpoch?: string;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceDir: string;
   agentWorkspaceDir: string;
+  mountFormatVersion: number;
+  createArgsEpoch: string;
+  managedMounts?: readonly string[];
 };
 
-type SandboxBrowserHashInput = {
-  docker: SandboxDockerConfig;
+type SandboxBrowserHashInput = SandboxHashInput & {
   browser: Pick<
     SandboxBrowserConfig,
-    "cdpPort" | "cdpSourceRange" | "vncPort" | "noVncPort" | "headless" | "enableNoVnc"
+    | "cdpPort"
+    | "cdpSourceRange"
+    | "vncPort"
+    | "noVncPort"
+    | "headless"
+    | "noVncEnabled"
+    | "autoStartTimeoutMs"
   >;
   securityEpoch: string;
-  workspaceAccess: SandboxWorkspaceAccess;
-  workspaceDir: string;
-  agentWorkspaceDir: string;
 };
 
 function normalizeForHash(value: unknown): unknown {
-  if (value === undefined) {
-    return undefined;
-  }
   if (Array.isArray(value)) {
     return value.map(normalizeForHash).filter((item): item is unknown => item !== undefined);
   }
@@ -42,15 +47,10 @@ function normalizeForHash(value: unknown): unknown {
 }
 
 export function computeSandboxConfigHash(input: SandboxHashInput): string {
-  return computeHash(input);
+  const { agentBindSource: _agentBindSource, ...docker } = input.docker;
+  return hashTextSha256(JSON.stringify(normalizeForHash({ ...input, docker })));
 }
 
 export function computeSandboxBrowserConfigHash(input: SandboxBrowserHashInput): string {
-  return computeHash(input);
-}
-
-function computeHash(input: unknown): string {
-  const payload = normalizeForHash(input);
-  const raw = JSON.stringify(payload);
-  return hashTextSha256(raw);
+  return computeSandboxConfigHash(input);
 }

@@ -1,5 +1,5 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/twitch";
 import { afterEach, beforeEach, vi } from "vitest";
+import type { OpenClawConfig } from "../runtime-api.js";
 
 export const BASE_TWITCH_TEST_ACCOUNT = {
   username: "testbot",
@@ -7,16 +7,14 @@ export const BASE_TWITCH_TEST_ACCOUNT = {
   channel: "#testchannel",
 };
 
+export function makeTwitchChannelTestConfig<T>(twitch: T) {
+  return { channels: { twitch } };
+}
+
 export function makeTwitchTestConfig(account: Record<string, unknown>): OpenClawConfig {
-  return {
-    channels: {
-      twitch: {
-        accounts: {
-          default: account,
-        },
-      },
-    },
-  } as unknown as OpenClawConfig;
+  return makeTwitchChannelTestConfig({
+    accounts: { default: account },
+  }) as unknown as OpenClawConfig;
 }
 
 export function installTwitchTestHooks() {

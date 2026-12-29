@@ -1,29 +1,41 @@
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { OriginatingChannelType } from "../templating.js";
-
-function normalizeProviderValue(value?: string): string | undefined {
-  const normalized = value?.trim().toLowerCase();
-  return normalized || undefined;
-}
+import type { FollowupRun } from "./queue/types.js";
 
 export function resolveOriginMessageProvider(params: {
   originatingChannel?: OriginatingChannelType;
   provider?: string;
 }): string | undefined {
   return (
-    normalizeProviderValue(params.originatingChannel) ?? normalizeProviderValue(params.provider)
+    normalizeMessageChannel(params.originatingChannel) ?? normalizeMessageChannel(params.provider)
   );
 }
 
-export function resolveOriginMessageTo(params: {
-  originatingTo?: string;
-  to?: string;
-}): string | undefined {
-  return params.originatingTo ?? params.to;
-}
-
-export function resolveOriginAccountId(params: {
-  originatingAccountId?: string;
-  accountId?: string;
-}): string | undefined {
-  return params.originatingAccountId ?? params.accountId;
+export function resolveFollowupReplyOrigin(queued: FollowupRun) {
+  const provider = resolveOriginMessageProvider({ provider: queued.run.messageProvider });
+  const origin = resolveOriginMessageProvider({ originatingChannel: queued.originatingChannel });
+  const sameChannelOrigin = Boolean(origin && origin === provider);
+  const provenance = queued.run.inputProvenance;
+  const inboundChannel = resolveOriginMessageProvider({
+    provider:
+      queued.messageIdChannel === undefined
+        ? provenance?.sourceChannel
+        : (queued.messageIdChannel ?? undefined),
+  });
+  const userMessage = provenance?.kind === undefined || provenance.kind === "external_user";
+  const currentMessageId =
+    provenance?.kind === "internal_system" && provenance.sourceTool === "restart-sentinel"
+      ? queued.originatingReplyToId
+      : origin && inboundChannel === origin && userMessage
+        ? queued.messageId
+        : undefined;
+  return {
+    sameChannelOrigin,
+    crossChannelOrigin: Boolean(origin && provider && origin !== provider),
+    currentMessageId,
+    transportCurrentMessageId:
+      queued.messageIdChannel === undefined && !inboundChannel && sameChannelOrigin && userMessage
+        ? queued.messageId
+        : currentMessageId,
+  };
 }

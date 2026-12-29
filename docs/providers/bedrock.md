@@ -6,123 +6,143 @@ read_when:
 title: "Amazon Bedrock"
 ---
 
-# Amazon Bedrock
+| Property | Value                                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------- |
+| Provider | `amazon-bedrock`                                                                                            |
+| API      | `bedrock-converse-stream`                                                                                   |
+| Auth     | AWS SDK default credential chain (env vars, shared config, SSO, web identity, or instance role); no API key |
+| Region   | `AWS_REGION` or `AWS_DEFAULT_REGION` (default: `us-east-1`)                                                 |
 
-OpenClaw can use **Amazon Bedrock** models via pi‑ai’s **Bedrock Converse**
-streaming provider. Bedrock auth uses the **AWS SDK default credential chain**,
-not an API key.
+Custom provider IDs (for example, `amazon-bedrock-east1`) can use
+`api: "bedrock-converse-stream"` and `auth: "aws-sdk"`. Set their region with a
+`bedrock-runtime.<region>.amazonaws.com` base URL; they do not inherit the stock
+provider's region.
 
-## What pi‑ai supports
+## Getting started
 
-- Provider: `amazon-bedrock`
-- API: `bedrock-converse-stream`
-- Auth: AWS credentials (env vars, shared config, or instance role)
-- Region: `AWS_REGION` or `AWS_DEFAULT_REGION` (default: `us-east-1`)
+Enable **model access** for the models in your AWS account and region first.
+
+<Tabs>
+  <Tab title="Access keys / env vars">
+    <Steps>
+      <Step title="Set AWS credentials on the gateway host">
+        ```bash
+        export AWS_ACCESS_KEY_ID="EXAMPLE_AWS_ACCESS_KEY_ID"
+        export AWS_SECRET_ACCESS_KEY="..."
+        export AWS_REGION="us-east-1"
+        # Optional:
+        export AWS_SESSION_TOKEN="..."
+        export AWS_PROFILE="your-profile"
+        # Optional (Bedrock API key/bearer token):
+        export AWS_BEARER_TOKEN_BEDROCK="..."
+        ```
+
+        These variables turn on [model discovery](#automatic-model-discovery).
+      </Step>
+      <Step title="Optionally add models to your config">
+        ```json5
+        {
+          models: {
+            providers: {
+              "amazon-bedrock": {
+                baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
+                api: "bedrock-converse-stream",
+                auth: "aws-sdk",
+                models: [
+                  {
+                    id: "us.anthropic.claude-opus-4-6-v1",
+                    name: "Claude Opus 4.6 (Bedrock)",
+                    reasoning: true,
+                    input: ["text", "image"],
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: 200000,
+                    maxTokens: 8192,
+                  },
+                ],
+              },
+            },
+          },
+          agents: {
+            defaults: {
+              model: { primary: "amazon-bedrock/us.anthropic.claude-opus-4-6-v1" },
+            },
+          },
+        }
+        ```
+      </Step>
+      <Step title="Verify models are available">
+        ```bash
+        openclaw models list
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+
+  <Tab title="EC2 instance roles (IMDS)">
+    <Steps>
+      <Step title="Enable discovery explicitly">
+        OpenClaw cannot detect instance-role auth from environment variables, so opt in:
+
+        ```bash
+        openclaw config set plugins.entries.amazon-bedrock.config.discovery.enabled true
+        openclaw config set plugins.entries.amazon-bedrock.config.discovery.region us-east-1
+        ```
+
+        Alternatively, set `AWS_PROFILE=default` and `AWS_REGION` so auto mode and status output detect AWS auth.
+      </Step>
+      <Step title="Verify models are discovered">
+        ```bash
+        openclaw models list
+        ```
+      </Step>
+    </Steps>
+
+    <Warning>
+    The IAM role needs these permissions, or the managed policy `AmazonBedrockFullAccess`:
+
+    - `bedrock:InvokeModel`
+    - `bedrock:InvokeModelWithResponseStream`
+    - `bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles` (for discovery)
+    </Warning>
+
+  </Tab>
+</Tabs>
 
 ## Automatic model discovery
 
-If AWS credentials are detected, OpenClaw can automatically discover Bedrock
-models that support **streaming** and **text output**. Discovery uses
-`bedrock:ListFoundationModels` and is cached (default: 1 hour).
+OpenClaw discovers Bedrock models that support **streaming** and **text output**.
+Set options under `plugins.entries.amazon-bedrock.config.discovery`:
 
-Config options live under `models.bedrockDiscovery`:
+| Option                 | Default                                           | Description                                                                                                                                             |
+| ---------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`              | auto                                              | Auto turns on when it finds `AWS_BEARER_TOKEN_BEDROCK`, `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`, or `AWS_PROFILE`. Set `true` to force discovery. |
+| `region`               | `AWS_REGION` / `AWS_DEFAULT_REGION` / `us-east-1` | Region for discovery calls.                                                                                                                             |
+| `providerFilter`       | (all)                                             | Bedrock provider names, for example `["anthropic", "amazon"]`.                                                                                          |
+| `refreshInterval`      | `3600`                                            | Cache duration in seconds. `0` disables caching.                                                                                                        |
+| `defaultContextWindow` | `32000`                                           | Context window for models with no known limit.                                                                                                          |
+| `defaultMaxTokens`     | `4096`                                            | Max output tokens for models with no known limit.                                                                                                       |
 
-```json5
-{
-  models: {
-    bedrockDiscovery: {
-      enabled: true,
-      region: "us-east-1",
-      providerFilter: ["anthropic", "amazon"],
-      refreshInterval: 3600,
-      defaultContextWindow: 32000,
-      defaultMaxTokens: 4096,
-    },
-  },
-}
-```
+Bedrock does not report token limits, so OpenClaw includes known limits for popular
+models. For any other model, set the limits in an explicit
+`models.providers["amazon-bedrock"].models` entry.
 
-Notes:
+A bare model ID is listed only when Bedrock supports it `ON_DEMAND`. Newer Claude,
+OpenAI, and Nova 2 models appear as inference profiles (`global.`, `us.`, `eu.`, and
+so on) instead. OpenClaw never rewrites a bare ID to a profile, because global and
+regional profiles have different data-residency behavior. Explicit entries are never
+filtered.
 
-- `enabled` defaults to `true` when AWS credentials are present.
-- `region` defaults to `AWS_REGION` or `AWS_DEFAULT_REGION`, then `us-east-1`.
-- `providerFilter` matches Bedrock provider names (for example `anthropic`).
-- `refreshInterval` is seconds; set to `0` to disable caching.
-- `defaultContextWindow` (default: `32000`) and `defaultMaxTokens` (default: `4096`)
-  are used for discovered models (override if you know your model limits).
+Discovery needs both list permissions. If a refresh fails, OpenClaw keeps the last
+good list. If it fails at first startup, no models are discovered: grant both
+permissions or add explicit models.
 
-## Onboarding
-
-1. Ensure AWS credentials are available on the **gateway host**:
-
-```bash
-export AWS_ACCESS_KEY_ID="AKIA..."
-export AWS_SECRET_ACCESS_KEY="..."
-export AWS_REGION="us-east-1"
-# Optional:
-export AWS_SESSION_TOKEN="..."
-export AWS_PROFILE="your-profile"
-# Optional (Bedrock API key/bearer token):
-export AWS_BEARER_TOKEN_BEDROCK="..."
-```
-
-2. Add a Bedrock provider and model to your config (no `apiKey` required):
-
-```json5
-{
-  models: {
-    providers: {
-      "amazon-bedrock": {
-        baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
-        api: "bedrock-converse-stream",
-        auth: "aws-sdk",
-        models: [
-          {
-            id: "us.anthropic.claude-opus-4-6-v1:0",
-            name: "Claude Opus 4.6 (Bedrock)",
-            reasoning: true,
-            input: ["text", "image"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 200000,
-            maxTokens: 8192,
-          },
-        ],
-      },
-    },
-  },
-  agents: {
-    defaults: {
-      model: { primary: "amazon-bedrock/us.anthropic.claude-opus-4-6-v1:0" },
-    },
-  },
-}
-```
-
-## EC2 Instance Roles
-
-When running OpenClaw on an EC2 instance with an IAM role attached, the AWS SDK
-will automatically use the instance metadata service (IMDS) for authentication.
-However, OpenClaw's credential detection currently only checks for environment
-variables, not IMDS credentials.
-
-**Workaround:** Set `AWS_PROFILE=default` to signal that AWS credentials are
-available. The actual authentication still uses the instance role via IMDS.
-
-```bash
-# Add to ~/.bashrc or your shell profile
-export AWS_PROFILE=default
-export AWS_REGION=us-east-1
-```
-
-**Required IAM permissions** for the EC2 instance role:
-
-- `bedrock:InvokeModel`
-- `bedrock:InvokeModelWithResponseStream`
-- `bedrock:ListFoundationModels` (for automatic discovery)
-
-Or attach the managed policy `AmazonBedrockFullAccess`.
+For plugin authors: the public discovery helpers return partial results by default.
+Pass `discoveryMode: "strict"` to get failures instead.
 
 ## Quick setup (AWS path)
+
+Create an IAM role, attach it to your EC2 instance, and enable discovery:
 
 ```bash
 # 1. Create IAM role and instance profile
@@ -149,28 +169,148 @@ aws ec2 associate-iam-instance-profile \
   --instance-id i-xxxxx \
   --iam-instance-profile Name=EC2-Bedrock-Access
 
-# 3. On the EC2 instance, enable discovery
-openclaw config set models.bedrockDiscovery.enabled true
-openclaw config set models.bedrockDiscovery.region us-east-1
-
-# 4. Set the workaround env vars
-echo 'export AWS_PROFILE=default' >> ~/.bashrc
-echo 'export AWS_REGION=us-east-1' >> ~/.bashrc
-source ~/.bashrc
-
-# 5. Verify models are discovered
+# 3. On the EC2 instance, enable discovery explicitly
+openclaw config set plugins.entries.amazon-bedrock.config.discovery.enabled true
+openclaw config set plugins.entries.amazon-bedrock.config.discovery.region us-east-1
 openclaw models list
 ```
 
-## Notes
+## Advanced configuration
 
-- Bedrock requires **model access** enabled in your AWS account/region.
-- Automatic discovery needs the `bedrock:ListFoundationModels` permission.
-- If you use profiles, set `AWS_PROFILE` on the gateway host.
-- OpenClaw surfaces the credential source in this order: `AWS_BEARER_TOKEN_BEDROCK`,
-  then `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY`, then `AWS_PROFILE`, then the
-  default AWS SDK chain.
-- Reasoning support depends on the model; check the Bedrock model card for
-  current capabilities.
-- If you prefer a managed key flow, you can also place an OpenAI‑compatible
-  proxy in front of Bedrock and configure it as an OpenAI provider instead.
+<AccordionGroup>
+  <Accordion title="Inference profiles">
+    Regional and global inference profiles, such as
+    `us.anthropic.claude-opus-4-6-v1`, appear in `openclaw models list` with their
+    model's capabilities. OpenClaw sets the request region. `global.*` profiles are
+    listed first because they generally offer better capacity and automatic failover.
+
+    For Amazon Ergo 1.0, select `amazon-bedrock/us.amazon.ergo-1.0` (US) or
+    `amazon-bedrock/global.amazon.ergo-1.0` (global), not the bare model ID. Both are
+    text-only and always reason at `low`, `medium`, `high`, `xhigh`, or `max`. The
+    profile determines the price.
+
+    For application inference profile ARNs, OpenClaw uses
+    `bedrock:GetInferenceProfile` to find the Claude model. If that permission is
+    missing, end the profile name with the model name, such as
+    `US Claude Fable 5.1`, or set `params.canonicalModelId` (for example
+    `claude-opus-4-8`) on the model entry.
+
+  </Accordion>
+
+  <Accordion title="Service tier">
+    Set `serviceTier` (or `service_tier`) for all models in
+    `agents.defaults.params`, or per model:
+
+    | Tier | Description |
+    |------|-------------|
+    | `default` | Standard Bedrock tier |
+    | `flex` | Discounted processing for workloads that can tolerate longer latency |
+    | `priority` | Prioritized processing for latency-sensitive workloads |
+    | `reserved` | Reserved capacity for steady-state workloads |
+
+    ```json5
+    {
+      agents: {
+        defaults: {
+          params: {
+            serviceTier: "flex", // applies to all models
+          },
+          models: {
+            "amazon-bedrock/mistral.mistral-large-3-675b-instruct": {
+              params: {
+                serviceTier: "priority", // per-model override
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    Claude Fable 5, Opus 5, and Sonnet 5 support only `default`; OpenClaw warns and
+    ignores other tiers for them. For other models, an unsupported tier can return a
+    misleading error such as "The provided model identifier is invalid".
+
+  </Accordion>
+
+  <Accordion title="Claude models on Bedrock">
+    Use the foundation model ID where available, or a regional or global profile such
+    as `global.anthropic.claude-opus-5`.
+
+    | Model | Example ID | Default effort | `/think off` |
+    | --- | --- | --- | --- |
+    | Opus 5 | `amazon-bedrock/anthropic.claude-opus-5` | `high` | Disables thinking |
+    | Sonnet 5 | `us.anthropic.claude-sonnet-5` | `high` | Maps to `low` |
+    | Fable 5 | `amazon-bedrock/anthropic.claude-fable-5` (`us-east-1`) or `us.anthropic.claude-fable-5` | `medium` (also Fable 5.1) | Maps to `low` |
+    | Mythos 5 | `us.anthropic.claude-mythos-5` | | Maps to `low` |
+
+    - All have a 1M-token context window, 128K output limit, and `xhigh`/`max` effort. `/think minimal` maps to `low` on Sonnet, Fable, and Mythos.
+    - OpenClaw omits `temperature` for these models and for Opus 4.8 and 4.7, because Bedrock rejects it. Forced tool choice is omitted while thinking is always on.
+    - Fable replies appear only when complete, so a refusal never exposes partial text.
+    - Mythos 5 requires limited-access approval from AWS. For Sonnet 5 endpoints, see the [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html).
+
+    <Warning>
+    AWS requires an explicit `provider_data_share` data-retention opt-in before
+    Fable is available. Prompts and completions are shared with Anthropic and
+    retained for up to 30 days for trust and safety. Review
+    [Bedrock data retention](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html)
+    before enabling the model.
+    </Warning>
+
+  </Accordion>
+
+  <Accordion title="Guardrails">
+    Apply [Amazon Bedrock Guardrails](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html)
+    to all Bedrock model calls with a `guardrail` object:
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "amazon-bedrock": {
+            config: {
+              guardrail: {
+                guardrailIdentifier: "abc123", // required: guardrail ID or full ARN
+                guardrailVersion: "1", // required: version number or "DRAFT"
+                streamProcessingMode: "sync", // optional: "sync" or "async"
+                trace: "enabled", // optional: "enabled", "disabled", or "enabled_full"
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    Use `trace` for debugging only. The Gateway's IAM principal also needs
+    `bedrock:ApplyGuardrail`.
+
+  </Accordion>
+
+  <Accordion title="Embeddings for memory search">
+    Bedrock can provide embeddings for [memory search](/concepts/memory-search), with
+    the same AWS credentials:
+
+    ```json5
+    {
+      memory: {
+        search: {
+          provider: "bedrock",
+          model: "amazon.titan-embed-text-v2:0", // default
+        },
+      },
+    }
+    ```
+
+    See [Bedrock embedding config](/reference/memory-config#bedrock-embedding-config)
+    for supported models and dimensions.
+
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+- [Model selection](/concepts/model-providers)
+- [Bedrock Mantle](/providers/bedrock-mantle)
+- [Prompt caching](/reference/prompt-caching)
+- [Troubleshooting](/help/troubleshooting)

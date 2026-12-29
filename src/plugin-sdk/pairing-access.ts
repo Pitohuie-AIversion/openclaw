@@ -1,4 +1,4 @@
-import type { ChannelId } from "../channels/plugins/types.js";
+import type { ChannelId } from "../channels/plugins/types.public.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 
@@ -21,6 +21,12 @@ export function createScopedPairingAccess(params: {
         channel: params.channel,
         accountId: resolvedAccountId,
       }),
+    removeAllowFromStoreEntry: (entry: string | number) =>
+      params.core.channel.pairing.removeAllowFromStoreEntry({
+        channel: params.channel,
+        accountId: resolvedAccountId,
+        entry,
+      }),
     readStoreForDmPolicy: (provider: ChannelId, accountId: string) =>
       params.core.channel.pairing.readAllowFromStore({
         channel: provider,
@@ -28,9 +34,9 @@ export function createScopedPairingAccess(params: {
       }),
     upsertPairingRequest: (input: ScopedUpsertInput) =>
       params.core.channel.pairing.upsertPairingRequest({
+        ...input,
         channel: params.channel,
         accountId: resolvedAccountId,
-        ...input,
       }),
   };
 }

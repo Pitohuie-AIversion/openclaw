@@ -1,65 +1,78 @@
 ---
 summary: "Together AI setup (auth + model selection)"
+title: "Together AI"
 read_when:
   - You want to use Together AI with OpenClaw
   - You need the API key env var or CLI auth choice
 ---
 
-# Together AI
+[Together AI](https://together.ai) serves open-source models including Llama,
+DeepSeek, Kimi, and more through an OpenAI-compatible API. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for auth and
+config; Together-specific values are below. Create an API key at
+[api.together.ai/settings/api-keys](https://api.together.ai/settings/api-keys).
 
-The [Together AI](https://together.ai) provides access to leading open-source models including Llama, DeepSeek, Kimi, and more through a unified API.
+| Property        | Value                                    |
+| --------------- | ---------------------------------------- |
+| Provider id     | `together` (alias: `togetherai`)         |
+| Package         | Bundled with OpenClaw (no install step)  |
+| Auth env var    | `TOGETHER_API_KEY`                       |
+| Onboarding flag | `--auth-choice together-api-key`         |
+| Direct CLI flag | `--together-api-key <key>`               |
+| API             | OpenAI-compatible (`openai-completions`) |
+| Base URL        | `https://api.together.xyz/v1`            |
+| Default model   | `together/zai-org/GLM-5.2`               |
 
-- Provider: `together`
-- Auth: `TOGETHER_API_KEY`
-- API: OpenAI-compatible
+## Built-in catalog
 
-## Quick start
+Cost is USD per million tokens.
 
-1. Set the API key (recommended: store it for the Gateway):
+| Model ref                                          | Name                         | Input | Context | Max output | Cost (in/out) | Notes         |
+| -------------------------------------------------- | ---------------------------- | ----- | ------- | ---------- | ------------- | ------------- |
+| `together/meta-llama/Llama-3.3-70B-Instruct-Turbo` | Llama 3.3 70B Instruct Turbo | text  | 131,072 | 8,192      | 1.04 / 1.04   | General model |
+| `together/zai-org/GLM-5.2`                         | GLM 5.2 FP4                  | text  | 262,144 | 131,072    | 1.40 / 4.40   | Default model |
 
-```bash
-openclaw onboard --auth-choice together-api-key
-```
+## Prompt caching
 
-2. Set a default model:
+Together automatically reuses matching prompt prefixes. For the best reuse, keep
+the model, tools, reasoning settings, and earlier messages stable. See
+[Together prompt caching](https://docs.together.ai/docs/inference/chat/prompt-caching).
+
+## Video generation
+
+Together also works with the [video generation tool](/tools/video-generation).
+
+| Property             | Value                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------ |
+| Default video model  | `Wan-AI/wan2.7-t2v`                                                                        |
+| Other models         | `Wan-AI/wan2.7-i2v`, `minimax/hailuo-02` (examples; any Together video id is sent)         |
+| Modes                | text-to-video; image-to-video with one first-frame image (for example `Wan-AI/wan2.7-i2v`) |
+| Duration             | Wan 2.7: 2-10 seconds in OpenClaw; Hailuo duration support is model-specific               |
+| Supported parameters | `size` (see below); `aspectRatio`/`resolution` are not read                                |
+
+For Wan 2.7, use one of these `size` values:
+
+| Aspect ratio | 720P size  | 1080P size  |
+| ------------ | ---------- | ----------- |
+| 16:9         | `1280x720` | `1920x1080` |
+| 9:16         | `720x1280` | `1080x1920` |
+| 1:1          | `960x960`  | `1440x1440` |
+| 4:3          | `1104x832` | `1648x1248` |
+| 3:4          | `832x1104` | `1248x1648` |
+
+Other Wan sizes are rejected. Omit `size` to use Together's defaults. Wan uses
+an input image as the first frame, not as a style reference.
 
 ```json5
 {
   agents: {
     defaults: {
-      model: { primary: "together/moonshotai/Kimi-K2.5" },
+      mediaModels: {
+        video: {
+          primary: "together/Wan-AI/wan2.7-t2v",
+        },
+      },
     },
   },
 }
 ```
-
-## Non-interactive example
-
-```bash
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice together-api-key \
-  --together-api-key "$TOGETHER_API_KEY"
-```
-
-This will set `together/moonshotai/Kimi-K2.5` as the default model.
-
-## Environment note
-
-If the Gateway runs as a daemon (launchd/systemd), make sure `TOGETHER_API_KEY`
-is available to that process (for example, in `~/.openclaw/.env` or via
-`env.shellEnv`).
-
-## Available models
-
-Together AI provides access to many popular open-source models:
-
-- **GLM 4.7 Fp8** - Default model with 200K context window
-- **Llama 3.3 70B Instruct Turbo** - Fast, efficient instruction following
-- **Llama 4 Scout** - Vision model with image understanding
-- **Llama 4 Maverick** - Advanced vision and reasoning
-- **DeepSeek V3.1** - Powerful coding and reasoning model
-- **DeepSeek R1** - Advanced reasoning model
-- **Kimi K2 Instruct** - High-performance model with 262K context window
-
-All models support standard chat completions and are OpenAI API compatible.

@@ -1,115 +1,57 @@
-## Summary
+<!--
+Optional linked context:
+Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
+below this comment.
 
-Describe the problem and fix in 2–5 bullets:
+Use the headings below as a guide. Adapt them to the change.
+Write for people scanning open PRs who haven’t read the diff or linked issue.
+Keep private repositories, identifying details, review-bot output and routine
+test logs out of the description.
 
-- Problem:
-- Why it matters:
-- What changed:
-- What did NOT change (scope boundary):
+Required PR title:
+type: <what changes for the person affected>
+Types: feat, fix, improve, refactor, docs, chore.
+Use a parenthesized scope only when it helps that reader.
 
-## Change Type (select all)
+Name the affected task and the symptom or outcome, not the implementation:
+Good: fix: keep automations running when you open another chat
+Bad: fix(cron): guard missing session IDs during authority restoration
+Good: fix: let users sign in again after their session expires
+Bad: fix(auth): add a null check to the token refresh handler
 
-- [ ] Bug fix
-- [ ] Feature
-- [ ] Refactor
-- [ ] Docs
-- [ ] Security hardening
-- [ ] Chore/infra
+For internal-only work, name the actual developer or operator workflow affected.
 
-## Scope (select all touched areas)
+For fork branch edits, follow CONTRIBUTING.md.
+-->
 
-- [ ] Gateway / orchestration
-- [ ] Skills / tool execution
-- [ ] Auth / tokens
-- [ ] Memory / storage
-- [ ] Integrations
-- [ ] API / contracts
-- [ ] UI / DX
-- [ ] CI/CD / infra
+## What Problem This Solves
 
-## Linked Issue/PR
+<!--
+What was someone trying to do? What happened, and how did it affect them?
+For example, “When I scrolled up to read earlier messages, the chat jumped
+back to the bottom and I lost my place.”
 
-- Closes #
-- Related #
+For new features or preventive work, describe the need or risk.
+-->
 
-## User-visible / Behavior Changes
+## What Changed
 
-List user-visible changes (including defaults/config).  
-If none, write `None`.
+<!--
+Describe what OpenClaw does differently now. Use a concrete before-and-after
+example if it helps. Mention a design choice only when it explains a tradeoff
+readers would otherwise miss.
+-->
 
-## Security Impact (required)
+## User Impact
 
-- New permissions/capabilities? (`Yes/No`)
-- Secrets/tokens handling changed? (`Yes/No`)
-- New/changed network calls? (`Yes/No`)
-- Command/tool execution surface changed? (`Yes/No`)
-- Data access scope changed? (`Yes/No`)
-- If any `Yes`, explain risk + mitigation:
+<!--
+What can people do now? Call out any steps they need to take, compatibility
+changes, risks or limits. For internal work, describe whose workflow changes
+and how. If nothing changes for users, say so.
 
-## Repro + Verification
+Include an observation or testing gap when it helps readers judge the change.
+Run the required checks before submitting. Leave routine results in CI.
 
-### Environment
-
-- OS:
-- Runtime/container:
-- Model/provider:
-- Integration/channel (if any):
-- Relevant config (redacted):
-
-### Steps
-
-1.
-2.
-3.
-
-### Expected
-
--
-
-### Actual
-
--
-
-## Evidence
-
-Attach at least one:
-
-- [ ] Failing test/log before + passing after
-- [ ] Trace/log snippets
-- [ ] Screenshot/recording
-- [ ] Perf numbers (if relevant)
-
-## Human Verification (required)
-
-What you personally verified (not just CI), and how:
-
-- Verified scenarios:
-- Edge cases checked:
-- What you did **not** verify:
-
-## Review Conversations
-
-- [ ] I replied to or resolved every bot review conversation I addressed in this PR.
-- [ ] I left unresolved only the conversations that still need reviewer or maintainer judgment.
-
-If a bot review conversation is addressed by this PR, resolve that conversation yourself. Do not leave bot review conversation cleanup for maintainers.
-
-## Compatibility / Migration
-
-- Backward compatible? (`Yes/No`)
-- Config/env changes? (`Yes/No`)
-- Migration needed? (`Yes/No`)
-- If yes, exact upgrade steps:
-
-## Failure Recovery (if this breaks)
-
-- How to disable/revert this change quickly:
-- Files/config to restore:
-- Known bad symptoms reviewers should watch for:
-
-## Risks and Mitigations
-
-List only real risks for this PR. Add/remove entries as needed. If none, write `None`.
-
-- Risk:
-  - Mitigation:
+For visual changes, follow the PR visual-proof standard:
+https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
+-->
